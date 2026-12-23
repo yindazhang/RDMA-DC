@@ -2,9 +2,9 @@
 
 Last updated: 2026-12-23
 
-**Status:** Test 1 is blocked. The CloudLab experiment only has 25G Broadcom links, and RDMA on
-that NIC is broken. The benchmark compiles but has never completed a run, so **there are no results
-yet**. Next step: start a 100G experiment and continue from [Restart here](#restart-here).
+**Status:** Test 1 is ready to run but blocked on SSH from node0 to node1-3. The experiment now has
+100G ConnectX-5 links and the benchmark works over loopback on node0. **There are no multi-node
+results yet**. Next step: [Restart here](#restart-here).
 
 ## 1. Research idea
 
@@ -79,67 +79,45 @@ request has its own doorbell and completion, so batching cannot look like a QP e
 
 ## 3. Environment findings (4x d6515, Ubuntu 24.04, kernel 6.8)
 
-| NIC | Interfaces | State |
-|---|---|---|
-| Broadcom BCM57414, 25G | `enp1s0f0np0` (control), `enp1s0f1np1` (10.10.1.x) | IP works, RDMA does not |
-| ConnectX-5 Ex, 100G | `enp65s0f0np0`, `enp65s0f1np1` | No link |
-
-- **Broadcom:** memory registration times out in firmware (`Failed to allocate MR rc = -110` in
-  `dmesg`), also with `ib_write_bw`. RoCE errors with the same code were already logged at boot. A
-  reboot was not tried.
-- **ConnectX-5:** the card, firmware (16.28.4512), PCIe (Gen4 x16) and cables look healthy, but
-  `ethtool` reports `Autoneg, No partner detected`. The CloudLab manifest only allocates the 25G
-  port, so the switch side is most likely disabled. This cannot be fixed from the node.
-- **SSH:** node0's key is not accepted by node1-3. Multi-node scripts need this.
+- **ConnectX-5 Ex, 100G:** `mlx5_0` / `enp65s0f0np0` is active on node0 with 10.10.1.x, MTU 9000
+  (RoCE MTU 4096), firmware 16.28.4512, global pause on in both directions. All peers answer ping;
+  their RDMA state has not been checked.
+- **Broadcom BCM57414, 25G:** control network only. RDMA was broken on it in the previous
+  experiment (memory registration timed out in firmware, `rc = -110`). Do not use it.
+- **SSH:** node0's key is not accepted by node1-3. `run.py` needs this.
+- A new experiment must request 100G links explicitly (`lan.bandwidth = 100000000` in geni-lib, or
+  Parameterize > Advanced > Link Speed). Otherwise only the 25G port is connected.
 
 ## 4. Code status: `qp_scalability/`
 
-- `qp_scale.cc`: RC WRITE/READ benchmark with `target` and `initiator` roles. Reports Mops/s, Gbps,
-  latency percentiles and NIC counter changes as JSON.
-- `Makefile`: `make` builds `build/qp_scale` (ignored by git).
+- `src/`: `qp_scale`, an RC WRITE/READ benchmark with `target` and `initiator` roles.
+- `run.py`: inbound and outbound sweeps, repeated trials in random order, JSON lines output. Flags
+  points with loss, retransmission or congestion notifications.
+- `plot/plot.py`: figure and table from a result file.
+- `README.md`: file layout and usage.
 
-It compiles without warnings, but it stopped at memory registration on the Broadcom NIC. Everything
-after that point (connection setup, data path, statistics) is **untested**.
+Checked over loopback on node0 only (initiator and target share one NIC, so absolute numbers mean
+little):
+
+- One thread, 8 QPs: 2.56 Mops/s at 64 B and 113 Gbps at 4 KB. `ib_write_bw` with the same total
+  window and no batching: 2.64 Mops/s and 117 Gbps.
+- **Doorbell sharing was a confounder.** By default mlx5 shares a few doorbell registers among QPs,
+  so threads contend once QPs outnumber registers. With 8 threads, 8 to 32 QPs lost about 21%
+  before the fix and about 7% after giving each thread its own thread domain.
+- One thread tops out near 2.5 Mops/s, so too few threads would hide a NIC limit. The sweep uses
+  24 threads in total.
 
 To do:
 
-- [ ] Fix thread assignment: threads are capped at the QPs *per target*, so the outbound case uses
-      fewer threads than intended when QPs are few. Spread QPs over threads globally instead.
-- [ ] Validate on ConnectX-5 against `ib_write_bw` at a small QP count.
-- [ ] Write the run script (inbound and outbound sweeps, repeated trials, JSON output).
-- [ ] Flag points with retransmissions or drops; they measure loss, not QP scalability.
-- [ ] Write the plotting script and a short README.
+- [ ] Repeat the `ib_write_bw` comparison between two nodes.
+- [ ] Confirm that 24 threads are enough: the low-QP points should not rise with more threads.
+- [ ] Run the full sweep and decide whether to keep the receiver-side claim.
 
 ## Restart here
 
-1. **Start a new CloudLab experiment** with 4 d6515 nodes and 100G links.
-   - Standard `small-lan` profile: Parameterize > Advanced > Link Speed > 100Gb/s.
-   - Own geni-lib profile: `lan.bandwidth = 100000000` (kbps).
-   - Mount the temporary filesystem at `/mydata`.
-2. **Set up node0:** clone this repo into `/mydata`, run `commands/install.sh`, then install the
-   RDMA packages, which that script does not include:
-
-   ```
-   sudo apt-get install -y g++ make libibverbs-dev ibverbs-utils perftest
-   ```
-
-3. **Check the NIC** on every node. One mlx5 port must be active and hold the 10.10.1.x address:
-
-   ```
-   ip -br addr
-   ibv_devinfo | grep -E "hca_id|state"
-   ```
-
-4. **Allow SSH from node0 to node1-3**, by agent forwarding (`ssh -A`) or by adding node0's public
-   key to `~/.ssh/authorized_keys` on each node.
-5. **Smoke test.** Use the active device from step 3 (`mlx5_0` or `mlx5_1`):
-
-   ```
-   cd /mydata/RDMA-DC/qp_scalability && make
-   # node0
-   ./build/qp_scale --role target --dev mlx5_0 --clients 1
-   # node1 (copy the binary there first)
-   ./qp_scale --role initiator --dev mlx5_0 --targets 10.10.1.1 --qps 32 --size 64
-   ```
-
-6. Continue with the to-do list in section 4.
+1. **Run `commands/install.sh` on all four nodes.** It installs the RDMA packages and authorizes
+   node0's key. A new experiment gives node0 a new key: run the script there first, put the
+   printed key into `NODE0_PUBKEY`, push, then run it on the other nodes.
+2. **Check the NIC on every node:** `ibv_devinfo | grep -E "hca_id|state"` must show `mlx5_0` active.
+3. **On node0**, run the quick check and the full sweep from `qp_scalability/README.md`.
+4. Continue with the to-do list in section 4.

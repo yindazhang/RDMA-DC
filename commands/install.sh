@@ -3,9 +3,13 @@
 readonly WORK_DIR="/mydata"
 readonly REPO_NAME="RDMA-DC"
 readonly SSH_EMAIL="1293516092@qq.com"
+# node0's public key; lets node0 log in to every node that runs this script.
+# Update it when a new experiment gives node0 a new key.
+readonly NODE0_PUBKEY="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAkDeapCRFBjyyBmPDYeBwE7SpQOioHuL9ORY3NmCA8S 1293516092@qq.com"
 
 sudo apt-get update
-sudo apt-get install -y cmake git openssh-client python3-pip python3-pandas python3-matplotlib wget
+sudo apt-get install -y cmake git openssh-client python3-pip python3-pandas python3-matplotlib wget \
+    g++ make libibverbs-dev ibverbs-providers ibverbs-utils perftest
 
 mkdir -p "$HOME/.ssh"
 chmod 700 "$HOME/.ssh"
@@ -18,6 +22,19 @@ if [[ -z "$(find "$HOME/.ssh" -maxdepth 1 -type f -name '*.pub' -print -quit)" ]
     chmod 644 "$HOME/.ssh/id_ed25519.pub"
 else
     echo "An SSH public key already exists; skipping key generation."
+fi
+
+# Let node0 log in to this node
+touch "$HOME/.ssh/authorized_keys"
+chmod 600 "$HOME/.ssh/authorized_keys"
+if ! grep -qxF "$NODE0_PUBKEY" "$HOME/.ssh/authorized_keys"; then
+    # The leading newline protects a last line that has no line ending
+    printf '\n%s\n' "$NODE0_PUBKEY" >> "$HOME/.ssh/authorized_keys"
+    echo "Authorized node0's SSH key."
+fi
+if [[ "$(hostname -s)" == "node0" ]] && ! grep -qsF "$NODE0_PUBKEY" "$HOME"/.ssh/*.pub; then
+    echo "WARNING: NODE0_PUBKEY in install.sh is outdated. Set it to this node's key:"
+    cat "$HOME"/.ssh/*.pub
 fi
 
 cd "$WORK_DIR"

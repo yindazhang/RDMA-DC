@@ -66,3 +66,6 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# Hand-written Makefiles (the CMake section above ignores generated ones)
+!qp_scalability/Makefile
